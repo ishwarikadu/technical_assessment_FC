@@ -1,7 +1,7 @@
 const express = require('express');
 const mongoose = require('mongoose');
 const Slot = require('../models/Slot');
-const { authenticate, requireRole } = require('../middleware/auth');
+const { authenticate, optionalAuthenticate, requireRole } = require('../middleware/auth');
 const { asyncRoute } = require('../lib/errors');
 const { isPastPeriod } = require('../config/periods');
 const { notifySlotChanged } = require('../sockets');
@@ -11,6 +11,7 @@ const router = express.Router();
 
 router.get(
   '/:slotId',
+  optionalAuthenticate,
   asyncRoute(async (req, res) => {
     const slot = await Slot.findById(req.params.slotId);
     if (!slot) return res.status(404).json({ error: 'SLOT_NOT_FOUND' });

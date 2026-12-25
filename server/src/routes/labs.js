@@ -1,7 +1,7 @@
 const express = require('express');
 const Lab = require('../models/Lab');
 const Slot = require('../models/Slot');
-const { authenticate, requireRole } = require('../middleware/auth');
+const { authenticate, optionalAuthenticate, requireRole } = require('../middleware/auth');
 const { asyncRoute } = require('../lib/errors');
 const { isValidDate } = require('../config/periods');
 const { slotView } = require('../lib/slotView');
@@ -63,6 +63,7 @@ router.post(
 
 router.get(
   '/:labId/slots',
+  optionalAuthenticate,
   asyncRoute(async (req, res) => {
     if (!isValidDate(req.query.date)) return res.status(422).json({ error: 'INVALID_DATE' });
     const slots = await Slot.find({ labId: req.params.labId, date: req.query.date }).sort({ period: 1 });
