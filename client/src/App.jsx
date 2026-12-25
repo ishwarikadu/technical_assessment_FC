@@ -91,7 +91,7 @@ function AuthPanel({ onAuthenticated }) {
   );
 }
 
-function AdminPanel({ labs, selectedLabId, date, token, onLabsChanged, onSlotsChanged }) {
+function AdminPanel({ labs, selectedLabId, date, token, onLabsChanged, onSlotsChanged, onDateChange}) {
   const [labName, setLabName] = useState('');
   const [labCode, setLabCode] = useState('');
   const [location, setLocation] = useState('');
@@ -159,7 +159,7 @@ function AdminPanel({ labs, selectedLabId, date, token, onLabsChanged, onSlotsCh
         <form className="admin-form" onSubmit={createSlot}>
           <h3>Add a period</h3>
           <p className="muted small">{labs.find((lab) => lab.id === selectedLabId)?._id && 'Selected lab'} {labs.find((lab) => lab.id === selectedLabId)?.name || 'Choose a lab above first.'}</p>
-          <label>Date<input type="date" required value={date} readOnly /></label>
+                    <label>Date<input type="date" required value={date} onChange={(event) => onDateChange(event.target.value)} /></label>
           <label>Period
             <select value={period} onChange={(event) => setPeriod(event.target.value)}>
               {PERIOD_TIMES.map((time, index) => <option value={index + 1} key={time}>Period {index + 1} · {time}</option>)}
@@ -188,10 +188,11 @@ function App() {
   const [busySlot, setBusySlot] = useState('');
   const isAdmin = user?.role === 'admin';
 
-  const loadLabs = useCallback(async () => {
+    const loadLabs = useCallback(async () => {
     const result = await api('/labs', { token });
-    setLabs(result.labs);
-    setLabId((current) => current && result.labs.some((lab) => lab.id === current) ? current : result.labs[0]?.id || '');
+    const list = result.labs.map((lab) => ({ ...lab, id: lab.id || lab._id }));
+    setLabs(list);
+    setLabId((current) => current && list.some((lab) => lab.id === current) ? current : list[0]?.id || '');
   }, [token]);
 
   const refreshSlots = useCallback(async () => {
@@ -339,7 +340,7 @@ function App() {
           <label>LAB
             <select value={labId} onChange={(event) => setLabId(event.target.value)}>
               {labs.length === 0 && <option value="">No labs available</option>}
-              {labs.map((lab) => <option key={lab.id} value={lab.id}>{lab.name} · {lab.code}</option>)}
+              {labs.map((lab) => <option key={lab.id} value={lab.id}>{lab.name} · {lab.code} · {lab.location || 'No location'}</option>)}
             </select>
           </label>
           <label>DATE
@@ -352,6 +353,7 @@ function App() {
         <div className="slot-grid" aria-live="polite">
           {PERIOD_TIMES.map((time, index) => {
             const period = index + 1;
+            const isPast = Date.now() >= Date.parse(`${date}T${time.slice(0, 5)}:00+05:30`);
             const slot = slotsByPeriod.get(period);
             const heldByMe = slot?.isBookedByMe;
             const waitlisted = slot?.isWaitlisted;
@@ -362,12 +364,13 @@ function App() {
                 <div className="slot-period"><span>PERIOD {String(period).padStart(2, '0')}</span><strong>{time}</strong></div>
                 <div className="slot-state">
                   {!slot ? <><span className="status-dot neutral" />Not scheduled</> :
+                  isPast ? <><span className="status-dot neutral" />Closed</> :
                     heldByMe ? <><span className="status-dot mine-dot" />Your booking</> :
                       full ? <><span className="status-dot busy-dot" />Booked <span className="wait-count">{slot.waitlistCount} waiting</span></> :
                         <><span className="status-dot free-dot" />Available</>}
                 </div>
                 <div className="slot-action">
-                  {!slot ? <span className="muted small">—</span> :
+                  {!slot || isAdmin || isPast ? <span className="muted small">—</span> :
                     heldByMe ? <button className="button danger-outline" disabled={disabled} onClick={() => performSlotAction(slot, 'cancel')}>{busySlot === slot.id ? 'Working…' : 'Cancel booking'}</button> :
                       waitlisted ? <button className="button quiet" disabled={disabled} onClick={() => performSlotAction(slot, 'leave')}>Leave waitlist</button> :
                         full ? <button className="button secondary" disabled={disabled} onClick={() => performSlotAction(slot, 'join')}>Join waitlist</button> :
@@ -381,7 +384,7 @@ function App() {
         <div className="legend"><span><i className="free-dot" />Available</span><span><i className="mine-dot" />Your booking</span><span><i className="busy-dot" />Booked</span></div>
       </section>
 
-      {isAdmin && <AdminPanel labs={labs} selectedLabId={labId} date={date} token={token} onLabsChanged={loadLabs} onSlotsChanged={refreshSlots} />}
+            {isAdmin && <AdminPanel labs={labs} selectedLabId={labId} date={date} token={token} onDateChange={setDate} onLabsChanged={loadLabs} onSlotsChanged={refreshSlots} />}
       <footer><span>LABBOOK</span><span>Campus spaces, thoughtfully shared.</span><span>Times shown in IST</span></footer>
     </main>
   );
