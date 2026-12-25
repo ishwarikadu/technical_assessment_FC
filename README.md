@@ -1,4 +1,4 @@
-# technical_assessment_FC
+
 # Campus Lab Booking
 
 A MERN app for booking college labs in fixed periods. Students book a period or join its waitlist. Lab assistants (admins) create labs and schedule periods.
