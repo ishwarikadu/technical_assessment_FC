@@ -113,7 +113,7 @@ router.delete(
           },
         },
       ],
-      { new: true },
+      { new: true, updatePipeline:true },
     );
     if (!slot) return res.status(409).json({ error: 'NOT_BOOKED_BY_USER' });
     notifySlotChanged(req.app.get('io'), slot.id, slot.labId);
