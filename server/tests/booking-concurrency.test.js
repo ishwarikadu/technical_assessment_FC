@@ -69,4 +69,33 @@ describe('real MongoDB booking concurrency', () => {
     expect(successes[0].body.slot.isBookedByMe).toBe(true);
     expect(successes[0].body.slot).not.toHaveProperty('bookedBy');
   });
+
+  test('cancellation promotes the FIFO head and leaves the remaining waiter queued', async () => {
+    const [studentA, studentB, studentC] = students;
+    const tokenFor = (student) => `Bearer ${signToken(student)}`;
+
+    const booking = await request(app)
+      .post(`/api/v1/slots/${slot.id}/book`)
+      .set('Authorization', tokenFor(studentA));
+    const waitlistB = await request(app)
+      .post(`/api/v1/slots/${slot.id}/waitlist`)
+      .set('Authorization', tokenFor(studentB));
+    const waitlistC = await request(app)
+      .post(`/api/v1/slots/${slot.id}/waitlist`)
+      .set('Authorization', tokenFor(studentC));
+    const cancellation = await request(app)
+      .delete(`/api/v1/slots/${slot.id}/book`)
+      .set('Authorization', tokenFor(studentA));
+
+    expect(booking.status).toBe(201);
+    expect(waitlistB.status).toBe(200);
+    expect(waitlistC.status).toBe(200);
+    expect(cancellation.status).toBe(200);
+
+    const stored = await Slot.findById(slot.id);
+    expect(stored.bookedBy.equals(studentB._id)).toBe(true);
+    expect(stored.waitlist.map(String)).toEqual([String(studentC._id)]);
+    expect(cancellation.body.slot.isBooked).toBe(true);
+    expect(cancellation.body.slot.waitlistCount).toBe(1);
+  });
 });
