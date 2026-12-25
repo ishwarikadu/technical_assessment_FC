@@ -33,7 +33,11 @@ describe('real MongoDB booking concurrency', () => {
 
   beforeEach(async () => {
     testId = randomUUID().replaceAll('-', '').slice(0, 12).toUpperCase();
-    lab = await Lab.create({ name: 'Concurrency Lab', code: `R${testId}` });
+    lab = await Lab.create({
+      name: 'Concurrency Lab',
+      code: `R${testId}`,
+      location: 'Block C - Room 302',
+    });
     slot = await Slot.create({ labId: lab._id, date: '2099-01-15', period: 1 });
     students = await User.create(
       Array.from({ length: 20 }, (_, index) => ({
@@ -47,6 +51,12 @@ describe('real MongoDB booking concurrency', () => {
 
   afterAll(async () => {
     if (mongoose.connection.readyState) await mongoose.disconnect();
+  });
+
+  afterEach(async () => {
+    if (slot) await Slot.deleteOne({ _id: slot._id });
+    if (lab) await Lab.deleteOne({ _id: lab._id });
+    if (students?.length) await User.deleteMany({ _id: { $in: students.map((student) => student._id) } });
   });
 
   test('exactly one of 20 concurrent bookings owns the slot', async () => {

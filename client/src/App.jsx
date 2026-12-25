@@ -13,6 +13,35 @@ const PERIOD_TIMES = [
   '16:00–17:00',
 ];
 
+const PERIODS = PERIOD_TIMES.map((time, index) => ({ period: index + 1, time }));
+
+function messageForApi(error, fallback) {
+  const messages = {
+    LOCATION_ALREADY_ASSIGNED: 'That room is already assigned to another lab. Choose a different room.',
+    LOCATION_REQUIRED_OR_INVALID: 'Choose an available room from the location list.',
+    DUPLICATE_RESOURCE: 'That period already exists. Existing periods were left unchanged.',
+    INVALID_SLOT: 'Check the date and selected periods, then try again.',
+    LAB_NOT_FOUND: 'That lab is no longer available. Refresh the lab list and try again.',
+    RATE_LIMITED: 'Too many requests were sent. Wait a moment and try again.',
+  };
+  return messages[error?.code] || fallback;
+}
+
+function Modal({ title, children, onClose, footer, tone = '' }) {
+  return (
+    <div className="modal-backdrop" onMouseDown={(event) => {
+      if (event.target === event.currentTarget) onClose?.();
+    }}>
+      <section className={`modal-card ${tone}`} role="dialog" aria-modal="true" aria-labelledby="modal-title">
+        <button className="modal-close" type="button" aria-label="Close dialog" onClick={onClose}>×</button>
+        <h2 id="modal-title">{title}</h2>
+        <div className="modal-content">{children}</div>
+        {footer && <div className="modal-footer">{footer}</div>}
+      </section>
+    </div>
+  );
+}
+
 function istToday() {
   return new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Kolkata',
@@ -91,84 +120,256 @@ function AuthPanel({ onAuthenticated }) {
   );
 }
 
-function AdminPanel({ labs, selectedLabId, date, token, onLabsChanged, onSlotsChanged, onDateChange}) {
+function AdminPanel({ labs, selectedLabId, date, token, onLabsChanged, onSlotsChanged, onDateChange, onShowMessage }) {
+  const [locations, setLocations] = useState([]);
+  const [showAddLab, setShowAddLab] = useState(false);
+  const [showSchedule, setShowSchedule] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [labName, setLabName] = useState('');
   const [labCode, setLabCode] = useState('');
   const [location, setLocation] = useState('');
-  const [period, setPeriod] = useState('1');
-  const [message, setMessage] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [startDate, setStartDate] = useState(date);
+  const [endDate, setEndDate] = useState(date);
+  const [scheduleLabId, setScheduleLabId] = useState(selectedLabId);
+  const [addPeriods, setAddPeriods] = useState([]);
+  const [schedulePeriodsSelected, setSchedulePeriodsSelected] = useState([]);
+  const [periodsError, setPeriodsError] = useState('');
 
-  async function createLab(event) {
+  const loadLocations = useCallback(async () => {
+    const result = await api('/labs/locations', { token });
+    setLocations(result.locations);
+  }, [token]);
+
+  useEffect(() => {
+    loadLocations().catch((error) => onShowMessage({
+      title: 'Could not load rooms',
+      message: messageForApi(error, 'Please refresh the page and try again.'),
+      tone: 'error',
+    }));
+  }, [loadLocations, onShowMessage]);
+
+  useEffect(() => {
+    setScheduleLabId(selectedLabId);
+  }, [selectedLabId]);
+
+  function datesInRange(first, last) {
+    const dates = [];
+    for (let cursor = new Date(`${first}T00:00:00Z`); cursor <= new Date(`${last}T00:00:00Z`); cursor.setUTCDate(cursor.getUTCDate() + 1)) {
+      dates.push(cursor.toISOString().slice(0, 10));
+    }
+    return dates;
+  }
+
+  async function createPeriodsForLab(targetLabId, firstDate, lastDate, selectedPeriods) {
+    const results = { created: 0, alreadyExisted: 0, failed: [] };
+    for (const targetDate of datesInRange(firstDate, lastDate)) {
+      for (const period of selectedPeriods) {
+        try {
+          await api(`/labs/${targetLabId}/slots`, {
+            token,
+            method: 'POST',
+            body: JSON.stringify({ date: targetDate, period }),
+          });
+          results.created += 1;
+        } catch (error) {
+          if (error.status === 409) results.alreadyExisted += 1;
+          else results.failed.push(`${targetDate}, period ${period}: ${messageForApi(error, 'request failed')}`);
+        }
+      }
+    }
+    return results;
+  }
+
+  function completionMessage(results) {
+    const parts = [`${results.created} period${results.created === 1 ? '' : 's'} added`];
+    if (results.alreadyExisted) parts.push(`${results.alreadyExisted} already existed and were skipped`);
+    if (results.failed.length) parts.push(`${results.failed.length} could not be added`);
+    return `${parts.join('; ')}.${results.failed.length ? ` First issue: ${results.failed[0]}` : ''}`;
+  }
+
+  async function createLabAndSchedule(event) {
     event.preventDefault();
+    if (startDate > endDate) {
+      setPeriodsError('The end date must be on or after the start date.');
+      return;
+    }
+    if (!addPeriods.length) {
+      setPeriodsError('Select at least one period.');
+      return;
+    }
+    if (!location) {
+      setPeriodsError('Choose an available room.');
+      return;
+    }
     setBusy(true);
-    setMessage('');
+    setPeriodsError('');
     try {
-      await api('/labs', {
+      const { lab } = await api('/labs', {
         token,
         method: 'POST',
         body: JSON.stringify({ name: labName, code: labCode, location }),
       });
+      const results = await createPeriodsForLab(lab.id || lab._id, startDate, endDate, addPeriods);
+      await Promise.all([onLabsChanged(), loadLocations(), onSlotsChanged()]);
+      setShowAddLab(false);
       setLabName('');
       setLabCode('');
       setLocation('');
-      await onLabsChanged();
-      setMessage('Lab created.');
+      onShowMessage({
+        title: results.failed.length ? 'Lab created with some issues' : 'Lab and schedule created',
+        message: `“${lab.name}” is at ${lab.location}. ${completionMessage(results)}`,
+        tone: results.failed.length ? 'warning' : 'success',
+      });
     } catch (error) {
-      if (error.status === 409) await onLabsChanged();
-      setMessage(error.code || 'Could not create lab.');
+      if (error.status === 409) await loadLocations();
+      setPeriodsError(messageForApi(error, 'The lab could not be created. Check the details and try again.'));
     } finally {
       setBusy(false);
     }
   }
 
-  async function createSlot(event) {
+  async function scheduleExistingLab(event) {
     event.preventDefault();
-    if (!selectedLabId) return;
-    setBusy(true);
-    setMessage('');
-    try {
-      await api(`/labs/${selectedLabId}/slots`, {
-        token,
-        method: 'POST',
-        body: JSON.stringify({ date, period: Number(period) }),
-      });
-      await onSlotsChanged();
-      setMessage('Period added.');
-    } catch (error) {
-      if (error.status === 409) await onSlotsChanged();
-      setMessage(error.code || 'Could not add period.');
-    } finally {
-      setBusy(false);
+    if (!scheduleLabId) {
+      setPeriodsError('Choose a lab.');
+      return;
     }
+    if (startDate > endDate) {
+      setPeriodsError('The end date must be on or after the start date.');
+      return;
+    }
+    if (!schedulePeriodsSelected.length) {
+      setPeriodsError('Select at least one period.');
+      return;
+    }
+    setBusy(true);
+    setPeriodsError('');
+    const results = await createPeriodsForLab(scheduleLabId, startDate, endDate, schedulePeriodsSelected);
+    setBusy(false);
+    await onSlotsChanged();
+    setShowSchedule(false);
+    onShowMessage({
+      title: results.failed.length ? 'Schedule updated with some issues' : 'Schedule updated',
+      message: completionMessage(results),
+      tone: results.failed.length ? 'warning' : 'success',
+    });
+  }
+
+  function togglePeriod(current, setter, period) {
+    setter(current.includes(period) ? current.filter((value) => value !== period) : [...current, period].sort((a, b) => a - b));
+  }
+
+  function periodChoices(selected, setter) {
+    return (
+      <fieldset className="period-picker">
+        <legend>Periods</legend>
+        <div className="period-check-grid">
+          {PERIODS.map(({ period, time }) => (
+            <label className="period-check" key={period}>
+              <input
+                type="checkbox"
+                checked={selected.includes(period)}
+                onChange={() => togglePeriod(selected, setter, period)}
+              />
+              <span><strong>Period {period}</strong><small>{time}</small></span>
+            </label>
+          ))}
+        </div>
+      </fieldset>
+    );
   }
 
   return (
     <section className="admin-panel">
       <div className="section-heading">
         <div><p className="eyebrow">ADMIN TOOLS</p><h2>Manage campus labs</h2></div>
+        <div className="admin-actions">
+          <button className="button quiet" type="button" onClick={() => {
+            setStartDate(date);
+            setEndDate(date);
+            setAddPeriods([]);
+            setPeriodsError('');
+            setShowSchedule(true);
+          }}>Schedule periods</button>
+          <button className="button primary" type="button" onClick={() => {
+            setStartDate(date);
+            setEndDate(date);
+            setAddPeriods([]);
+            setPeriodsError('');
+            setShowAddLab(true);
+          }}>+ Add lab</button>
+        </div>
       </div>
-      <div className="admin-forms">
-        <form className="admin-form" onSubmit={createLab}>
-          <h3>Add a lab</h3>
-          <label>Lab name<input required value={labName} onChange={(event) => setLabName(event.target.value)} /></label>
-          <label>Lab code<input required value={labCode} onChange={(event) => setLabCode(event.target.value)} /></label>
-          <label>Building / location<input value={location} onChange={(event) => setLocation(event.target.value)} /></label>
-          <button className="button primary" disabled={busy}>Create lab</button>
-        </form>
-        <form className="admin-form" onSubmit={createSlot}>
-          <h3>Add a period</h3>
-          <p className="muted small">{labs.find((lab) => lab.id === selectedLabId)?._id && 'Selected lab'} {labs.find((lab) => lab.id === selectedLabId)?.name || 'Choose a lab above first.'}</p>
-                    <label>Date<input type="date" required value={date} onChange={(event) => onDateChange(event.target.value)} /></label>
-          <label>Period
-            <select value={period} onChange={(event) => setPeriod(event.target.value)}>
-              {PERIOD_TIMES.map((time, index) => <option value={index + 1} key={time}>Period {index + 1} · {time}</option>)}
-            </select>
-          </label>
-          <button className="button primary" disabled={busy || !selectedLabId}>Create period</button>
-        </form>
+      <div className="admin-lab-list">
+        {labs.length ? labs.map((lab) => (
+          <div className="admin-lab-row" key={lab.id}>
+            <span className="lab-initial">{lab.name.slice(0, 1).toUpperCase()}</span>
+            <span><strong>{lab.name}</strong><small>{lab.code} · {lab.location}</small></span>
+            <button type="button" className="text-button" onClick={() => {
+              setScheduleLabId(lab.id);
+              setStartDate(date);
+              setEndDate(date);
+              setSchedulePeriodsSelected([]);
+              setPeriodsError('');
+              setShowSchedule(true);
+            }}>Schedule</button>
+          </div>
+        )) : <p className="muted small">No active labs yet. Add one to get started.</p>}
       </div>
-      {message && <p className="inline-message" role="status">{message}</p>}
+
+      {showAddLab && (
+        <Modal title="Add a lab" onClose={() => !busy && setShowAddLab(false)} tone="wide-modal">
+          <p className="modal-intro">Create the lab and reserve its periods in one step.</p>
+          <form className="modal-form" onSubmit={createLabAndSchedule}>
+            <div className="form-two-col">
+              <label>Lab name<input autoFocus required maxLength={120} value={labName} onChange={(event) => setLabName(event.target.value)} /></label>
+              <label>Lab code<input required value={labCode} onChange={(event) => setLabCode(event.target.value)} /></label>
+            </div>
+            <label>Room location
+              <select required value={location} onChange={(event) => setLocation(event.target.value)}>
+                <option value="">Select an available room</option>
+                {locations.map(({ location: room, taken }) => (
+                  <option value={room} disabled={taken} key={room}>{room}{taken ? ' · Already assigned' : ''}</option>
+                ))}
+              </select>
+            </label>
+            <div className="form-two-col">
+              <label>First date<input type="date" required value={startDate} onChange={(event) => setStartDate(event.target.value)} /></label>
+              <label>Last date<input type="date" required min={startDate} value={endDate} onChange={(event) => setEndDate(event.target.value)} /></label>
+            </div>
+            {periodChoices(addPeriods, setAddPeriods)}
+            {periodsError && <p className="form-error" role="alert">{periodsError}</p>}
+            <div className="modal-footer">
+              <button type="button" className="button quiet" disabled={busy} onClick={() => setShowAddLab(false)}>Back</button>
+              <button className="button primary" disabled={busy}>{busy ? 'Creating lab and periods…' : 'Create lab and periods'}</button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {showSchedule && (
+        <Modal title="Schedule periods" onClose={() => !busy && setShowSchedule(false)} tone="wide-modal">
+          <p className="modal-intro">Add periods to an existing lab. Periods already on the schedule will be skipped.</p>
+          <form className="modal-form" onSubmit={scheduleExistingLab}>
+            <label>Lab
+              <select required value={scheduleLabId} onChange={(event) => setScheduleLabId(event.target.value)}>
+                <option value="">Choose a lab</option>
+                {labs.map((lab) => <option value={lab.id} key={lab.id}>{lab.name} · {lab.location}</option>)}
+              </select>
+            </label>
+            <div className="form-two-col">
+              <label>First date<input type="date" required value={startDate} onChange={(event) => setStartDate(event.target.value)} /></label>
+              <label>Last date<input type="date" required min={startDate} value={endDate} onChange={(event) => setEndDate(event.target.value)} /></label>
+            </div>
+            {periodChoices(schedulePeriodsSelected, setSchedulePeriodsSelected)}
+            {periodsError && <p className="form-error" role="alert">{periodsError}</p>}
+            <div className="modal-footer">
+              <button type="button" className="button quiet" disabled={busy} onClick={() => setShowSchedule(false)}>Back</button>
+              <button className="button primary" disabled={busy}>{busy ? 'Scheduling periods…' : 'Add periods'}</button>
+            </div>
+          </form>
+        </Modal>
+      )}
     </section>
   );
 }
@@ -186,9 +387,14 @@ function App() {
   const [notice, setNotice] = useState('');
   const [socketConnected, setSocketConnected] = useState(false);
   const [busySlot, setBusySlot] = useState('');
+  const [dialog, setDialog] = useState(null);
+  const [pendingCancel, setPendingCancel] = useState(null);
+  const [clock, setClock] = useState(Date.now());
   const isAdmin = user?.role === 'admin';
 
-    const loadLabs = useCallback(async () => {
+  const showMessage = useCallback((nextDialog) => setDialog(nextDialog), []);
+
+  const loadLabs = useCallback(async () => {
     const result = await api('/labs', { token });
     const list = result.labs.map((lab) => ({ ...lab, id: lab.id || lab._id }));
     setLabs(list);
@@ -239,6 +445,11 @@ function App() {
   useEffect(() => {
     refreshSlots();
   }, [refreshSlots]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setClock(Date.now()), 30000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     if (!token || !labId) {
@@ -297,12 +508,28 @@ function App() {
       }
       await refreshSlots();
       setNotice('Availability updated.');
+      setDialog({
+        title: action === 'cancel' ? 'Booking cancelled' :
+          action === 'book' ? 'Period booked' :
+            action === 'join' ? 'You joined the waitlist' : 'You left the waitlist',
+        message: 'The current availability has been refreshed.',
+        tone: 'success',
+      });
     } catch (error) {
       if (error.status === 409) {
         await refreshSlots();
         setNotice('This period changed. Availability has been refreshed.');
+        setDialog({
+          title: 'This period just changed',
+          message: 'We refreshed the schedule. Please review the latest availability before trying again.',
+          tone: 'warning',
+        });
       } else {
-        setPageError(error.code || 'Could not update this period.');
+        setDialog({
+          title: 'Could not update this period',
+          message: messageForApi(error, 'Please try again. If the problem continues, contact a lab assistant.'),
+          tone: 'error',
+        });
       }
     } finally {
       setBusySlot('');
@@ -353,7 +580,7 @@ function App() {
         <div className="slot-grid" aria-live="polite">
           {PERIOD_TIMES.map((time, index) => {
             const period = index + 1;
-            const isPast = Date.now() >= Date.parse(`${date}T${time.slice(0, 5)}:00+05:30`);
+            const isPast = clock >= Date.parse(`${date}T${time.slice(0, 5)}:00+05:30`);
             const slot = slotsByPeriod.get(period);
             const heldByMe = slot?.isBookedByMe;
             const waitlisted = slot?.isWaitlisted;
@@ -371,7 +598,7 @@ function App() {
                 </div>
                 <div className="slot-action">
                   {!slot || isAdmin || isPast ? <span className="muted small">—</span> :
-                    heldByMe ? <button className="button danger-outline" disabled={disabled} onClick={() => performSlotAction(slot, 'cancel')}>{busySlot === slot.id ? 'Working…' : 'Cancel booking'}</button> :
+                    heldByMe ? <button className="button danger-outline" disabled={disabled} onClick={() => setPendingCancel(slot)}>{busySlot === slot.id ? 'Working…' : 'Cancel booking'}</button> :
                       waitlisted ? <button className="button quiet" disabled={disabled} onClick={() => performSlotAction(slot, 'leave')}>Leave waitlist</button> :
                         full ? <button className="button secondary" disabled={disabled} onClick={() => performSlotAction(slot, 'join')}>Join waitlist</button> :
                           <button className="button primary" disabled={disabled} onClick={() => performSlotAction(slot, 'book')}>Book period</button>}
@@ -384,8 +611,52 @@ function App() {
         <div className="legend"><span><i className="free-dot" />Available</span><span><i className="mine-dot" />Your booking</span><span><i className="busy-dot" />Booked</span></div>
       </section>
 
-            {isAdmin && <AdminPanel labs={labs} selectedLabId={labId} date={date} token={token} onDateChange={setDate} onLabsChanged={loadLabs} onSlotsChanged={refreshSlots} />}
+      {isAdmin && (
+        <AdminPanel
+          labs={labs}
+          selectedLabId={labId}
+          date={date}
+          token={token}
+          onLabsChanged={loadLabs}
+          onSlotsChanged={refreshSlots}
+          onShowMessage={showMessage}
+        />
+      )}
       <footer><span>LABBOOK</span><span>Campus spaces, thoughtfully shared.</span><span>Times shown in IST</span></footer>
+      {pendingCancel && (
+        <Modal
+          title="Cancel this booking?"
+          onClose={() => setPendingCancel(null)}
+          tone="warning"
+          footer={(
+            <>
+              <button type="button" className="button quiet" onClick={() => setPendingCancel(null)}>Keep booking</button>
+              <button
+                type="button"
+                className="button danger-outline"
+                disabled={busySlot === pendingCancel.id}
+                onClick={() => {
+                  const slot = pendingCancel;
+                  setPendingCancel(null);
+                  performSlotAction(slot, 'cancel');
+                }}
+              >
+                {busySlot === pendingCancel.id ? 'Cancelling…' : 'Yes, cancel booking'}
+              </button>
+            </>
+          )}
+        >
+          <p>Cancel your reservation for Period {pendingCancel.period} on {pendingCancel.date}? If students are waiting, the first person in line will get the place.</p>
+        </Modal>
+      )}
+      {dialog && (
+        <Modal title={dialog.title} onClose={() => setDialog(null)} tone={dialog.tone}>
+          <p>{dialog.message}</p>
+          <div className="modal-footer">
+            <button type="button" className="button primary" onClick={() => setDialog(null)}>Got it</button>
+          </div>
+        </Modal>
+      )}
     </main>
   );
 }

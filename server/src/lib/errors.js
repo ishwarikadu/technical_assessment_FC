@@ -8,7 +8,15 @@ function isDuplicateKey(error) {
 
 function errorHandler(error, req, res, next) {
   if (res.headersSent) return next(error);
-  if (isDuplicateKey(error)) return res.status(409).json({ error: 'DUPLICATE_RESOURCE' });
+  if (isDuplicateKey(error)) {
+    if (error.keyPattern && error.keyPattern.location) {
+      return res.status(409).json({
+        error: 'LOCATION_ALREADY_ASSIGNED',
+        message: 'That room is already assigned to another lab. Choose a different room.',
+      });
+    }
+    return res.status(409).json({ error: 'DUPLICATE_RESOURCE' });
+  }
   if (error.name === 'ValidationError' || error.name === 'CastError') {
     return res.status(422).json({ error: 'INVALID_INPUT' });
   }
