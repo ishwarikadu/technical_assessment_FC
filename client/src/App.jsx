@@ -222,7 +222,7 @@ function AdminPanel({ labs, selectedLabId, date, token, onLabsChanged, onSlotsCh
       });
     } catch (error) {
       if (error.status === 409) await loadLocations();
-      setPeriodsError(messageForApi(error, 'The lab could not be created. Check the details and try again.'));
+            setPeriodsError(error.code === 'DUPLICATE_RESOURCE' ? 'That lab code is already used.' : messageForApi(error, 'The lab could not be created. Check the details and try again.'));
     } finally {
       setBusy(false);
     }

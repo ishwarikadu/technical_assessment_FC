@@ -7,9 +7,8 @@
   "scripts": {
     "start": "node server/src/server.js",
     "dev": "nodemon server/src/server.js",
-    "test": "jest --runInBand",
+    "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js --runInBand",
     "audit-lab-locations": "node scripts/audit-lab-locations.js",
-    "migrate-approved-lab-locations": "node scripts/migrate-approved-lab-locations.js",
     "client": "npm --prefix client run dev",
     "build": "npm --prefix client run build",
     "create-admin": "node scripts/create-admin.js"

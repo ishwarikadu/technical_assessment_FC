@@ -5,5 +5,6 @@ module.exports = rateLimit({
   limit: 10,
   standardHeaders: 'draft-7',
   legacyHeaders: false,
+  skipSuccessfulRequests: true,
   handler: (req, res) => res.status(429).json({ error: 'RATE_LIMITED' }),
 });
